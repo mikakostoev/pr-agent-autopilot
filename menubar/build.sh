@@ -6,13 +6,15 @@
 #   menubar/build.sh remove    unload and delete
 #   menubar/build.sh status    check whether it is loaded
 #
-# Environment: PRAGENT_ROOT (this checkout), PRAGENT_CACHE (state dir), PRAGENT_REPO (default repo).
+# Environment: PRAGENT_ROOT (this checkout), PRAGENT_CACHE (state dir), PRAGENT_REPO (default repo),
+# PRAGENT_HOME (PR-Agent checkout the menu bar's spawned `pa` commands use).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${PRAGENT_ROOT:-$(cd "$HERE/.." && pwd)}"
 CACHE="${PRAGENT_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pr-agent-autopilot}"
 REPO="${PRAGENT_REPO:-}"
+PRAGENT_CHECKOUT="${PRAGENT_HOME:-$HOME/pr-agent}"
 APP="$HOME/Applications/PR-Agent Bar.app"
 PLIST="$HOME/Library/LaunchAgents/dev.pragent.menubar.plist"
 LABEL="dev.pragent.menubar"
@@ -46,6 +48,7 @@ build() {
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>PRAGENT_ROOT</key><string>$ROOT</string>
   <key>PRAGENT_CACHE</key><string>$CACHE</string>
+  <key>PRAGENT_HOME</key><string>$PRAGENT_CHECKOUT</string>
 </dict></plist>
 EOF
   codesign --force --sign - "$APP" >/dev/null 2>&1 || true
@@ -71,6 +74,7 @@ case "$action" in
   <key>EnvironmentVariables</key><dict>
     <key>PRAGENT_ROOT</key><string>$ROOT</string>
     <key>PRAGENT_CACHE</key><string>$CACHE</string>
+    <key>PRAGENT_HOME</key><string>$PRAGENT_CHECKOUT</string>
     <key>PRAGENT_REPO</key><string>$REPO</string>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin</string>
   </dict>

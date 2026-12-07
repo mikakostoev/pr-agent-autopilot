@@ -127,8 +127,11 @@ lock whose PID is dead or older than three hours is taken over.
 ./pa menubar remove
 ```
 
-Rebuild after editing `menubar/main.swift`. The app reads `PRAGENT_ROOT`, `PRAGENT_CACHE`
-and `PRAGENT_REPO` from its launchd plist, which `build.sh` bakes in at install time.
+Rebuild after editing `menubar/main.swift`. The app reads `PRAGENT_ROOT`, `PRAGENT_CACHE`,
+`PRAGENT_HOME` and `PRAGENT_REPO` from its launchd plist, which `build.sh` bakes in at
+install time. `PRAGENT_HOME` is what the menu bar's "Review pull requests now" passes on to
+`./pa mine`; without it the app inherits only `PRAGENT_ROOT` and `pa` falls back to
+`~/pr-agent`.
 
 ## Other entry points
 

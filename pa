@@ -209,7 +209,7 @@ EOF
     case "${1:-install}" in
       install|build|remove|status)
         [ "$(uname -s)" = "Darwin" ] || die "the menu bar app is macOS only"
-        PRAGENT_ROOT="$ROOT" PRAGENT_CACHE="$CACHE" "$ROOT/menubar/build.sh" "$1"
+        PRAGENT_ROOT="$ROOT" PRAGENT_CACHE="$CACHE" PRAGENT_HOME="$PRAGENT_HOME" "$ROOT/menubar/build.sh" "$1"
         ;;
       *) die "usage: ./pa menubar install|build|remove|status" ;;
     esac

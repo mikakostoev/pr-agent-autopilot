@@ -80,7 +80,10 @@ case "$action" in
 </dict></plist>
 EOF
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$PLIST"
+    sleep 1
+    # launchd can answer the first bootstrap right after a bootout with
+    # "Bootstrap failed: 5: Input/output error"; a short retry succeeds.
+    launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || { sleep 2; launchctl bootstrap "gui/$(id -u)" "$PLIST"; }
     echo "installed: $LABEL (status icon in the menu bar, starts at login)"
     ;;
 

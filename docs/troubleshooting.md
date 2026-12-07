@@ -93,6 +93,14 @@ raise the interval in `agent install`.
 `./pa menubar install`, then check Console for `dev.pragent.menubar`. The icon is a login
 item (LSUIElement), so it only appears in the menu bar, not in the Dock.
 
+If the install ends with `Bootstrap failed: 5: Input/output error`, launchd refused the
+first load right after booting out the old process (the bundle was replaced while it ran).
+Build and plist are already written; load it by hand:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.pragent.menubar.plist
+```
+
 ## GitHub Actions workflow fails in seconds
 
 A message like *"The job was not started because recent account payments have failed or your

@@ -75,9 +75,13 @@ After `--max-fixes` pushes the PR is left to a human even if new findings appear
 ## Auto-merge does nothing
 
 Run `./pa automerge --repo owner/name --dry`: it prints `skip #N: <reason>` per PR. The most
-common reasons are a missing fresh verdict (review first, or the head SHA moved), a verdict
-that is not `no_concerns_found`, and a red CI check. A huge PR is not a reason any more:
-the changed-line cap is raised to `PRAGENT_MAX_CHANGED_LINES` (default 1000000). The gate list is in
+common reasons are a missing fresh verdict (review first, or the head SHA moved) and a
+verdict that is not `no_concerns_found`. CI state, authorship and touched paths do not block
+by default; `--strict-gates` / `--strict` adds them back. A huge PR is not a reason either:
+the changed-line cap is raised to `PRAGENT_MAX_CHANGED_LINES` (default 1000000).
+
+A PR that keeps coming back with findings after `--max-fixes` pushes is left to you on
+purpose; `./pa queue status` shows its `fix_attempts`. The gate list is in
 [architecture](architecture.md#auto-merge-gates).
 
 ## "a cycle is already running"

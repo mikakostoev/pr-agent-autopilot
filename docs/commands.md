@@ -103,16 +103,20 @@ See [architecture](architecture.md#conflict-resolution) for the validation pipel
 ./pa automerge --repo owner/name --dry              # list the PRs that would merge
 ./pa automerge --repo owner/name                    # merge (squash by default)
 ./pa automerge --repo owner/name --method merge     # squash | merge | rebase
+./pa automerge --repo owner/name --strict           # also require CI/authors/risky paths
 ```
 
-A PR is merged only when **all** gates pass:
+A PR is merged when its own fresh review found nothing:
 
 - not a draft, not from a fork, no `WIP` / `DON'T MERGE` / `DNM` in the title
-- `mergeable == MERGEABLE`
+- `mergeable == MERGEABLE` (GitHub will accept the merge)
 - a fresh verdict exists for the current head SHA
 - `merge_recommendation == no_concerns_found`
 - `key_issues_to_review` is empty
-- every `merge_recommendation_checks` entry passed
+
+That is the whole policy: CI state, commit authorship and touched paths are **not** consulted.
+`--strict` (automerge) and `--strict-gates` (cycle) add the conservative checks — CI on the
+reviewed head, human authors, no sensitive paths, every verdict check passed.
 
 Anything else is skipped with the reason in the log.
 
@@ -126,6 +130,7 @@ Anything else is skipped with the reason in the log.
 ./pa cycle --repo owner/name --max-files 600    # raise the changed-files guard (default 250)
 ./pa cycle --repo owner/name --max-fixes 1      # fix attempts per PR (default 2)
 ./pa cycle --repo owner/name --no-fix           # review only, never push fixes
+./pa cycle --repo owner/name --strict-gates    # only merge with CI green, human authors, no risky paths
 ./pa queue status                               # journal summary, interrupted step, errors
 ./pa queue unlock                               # clear a stuck lock and inflight step
 ```

@@ -629,8 +629,16 @@ def verdict(pr: dict) -> dict | None:
         return None
 
 
-def mergeable_by_us(pr: dict, data: dict) -> tuple[bool, str]:
-    """Every gate must pass before we merge someone's pull request."""
+def mergeable_by_us(pr: dict, data: dict, strict: bool = False) -> tuple[bool, str]:
+    """Decide whether the autopilot may merge this pull request.
+
+    Default policy is findings-only: a fresh verdict that found nothing merges, whatever CI,
+    authorship or touched paths say. `strict=True` restores the conservative gate list
+    (CI on the reviewed head, human authors, sensitive paths, every verdict check).
+
+    The guards that always stay are about intent and mechanism, not quality: a draft, a
+    WIP-titled PR, a fork (we never push there) and a PR GitHub itself will not merge.
+    """
     title = (pr.get("title") or "").lower()
     if pr["isDraft"]:
         return False, "draft"
@@ -646,9 +654,10 @@ def mergeable_by_us(pr: dict, data: dict) -> tuple[bool, str]:
         return False, f"verdict={rec}"
     if review.get("key_issues_to_review"):
         return False, f"{len(review['key_issues_to_review'])} finding(s)"
-    failed = [c for c in review.get("merge_recommendation_checks", []) if not c.get("passed")]
-    if failed:
-        return False, "failed checks: " + ", ".join(c["name"] for c in failed)
+    if strict:
+        failed = [c for c in review.get("merge_recommendation_checks", []) if not c.get("passed")]
+        if failed:
+            return False, "failed checks: " + ", ".join(c["name"] for c in failed)
     return True, "clean"
 
 
@@ -660,7 +669,7 @@ def cmd_automerge(args: argparse.Namespace) -> int:
         if data is None:
             print(f"  skip #{pr['number']}: no fresh verdict for {pr['headRefOid'][:8]}")
             continue
-        ok, why = mergeable_by_us(pr, data)
+        ok, why = mergeable_by_us(pr, data, strict=args.strict)
         if not ok:
             print(f"  skip #{pr['number']}: {why}")
             continue
@@ -694,6 +703,8 @@ def main() -> int:
     a.add_argument("--dry", action="store_true")
     a.add_argument("--method", choices=["squash", "merge", "rebase"], default="squash")
     a.add_argument("--limit", type=int, default=50)
+    a.add_argument("--strict", action="store_true",
+                   help="also require CI, human authors, sensitive-path and verdict checks")
     a.set_defaults(func=cmd_automerge)
 
     x = sub.add_parser("applyfix", help="apply the before/after fixes from a fresh verdict")

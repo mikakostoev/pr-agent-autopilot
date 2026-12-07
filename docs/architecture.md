@@ -121,19 +121,30 @@ change, so a verdict that keeps producing findings ends with a human, not an end
 
 ## Auto-merge gates
 
-`mergeable_by_us` is deliberately conservative — a merge is the one irreversible action:
+`mergeable_by_us` is deliberately simple: **the autopilot merges when its own re-review found
+nothing.** That is the whole policy — a clean verdict on the current head SHA is the signal,
+and CI state, commit authorship and touched paths are not part of it.
+
+Always required (intent and mechanism, not quality):
 
 1. not a draft
 2. title does not contain `wip`, `do not merge`, `dnm`, `draft`
-3. not cross-repository
+3. not cross-repository (we never push to forks)
 4. GitHub reports `MERGEABLE`
+
+The verdict itself must be fresh and clean:
+
 5. a verdict exists for exactly the current head SHA
 6. `merge_recommendation == "no_concerns_found"`
 7. `key_issues_to_review` is empty
-8. all `merge_recommendation_checks` passed
+
+`--strict-gates` (cycle) and `--strict` (automerge) additionally require every
+`merge_recommendation_checks` entry to pass — CI on the reviewed head, human authors, no
+sensitive paths, the changed-line cap.
 
 Verdicts live in `<cache>/verdict/<slug>.json` and are matched against `<cache>/seen/<slug>.sha`,
-so a verdict can never apply to a commit it was not produced for.
+so a verdict can never apply to a commit it was not produced for. A merge that GitHub refuses
+(required checks, branch protection) is retried on the next cycle at most three times.
 
 PR-Agent has its own host-only changed-line cap (`pr_reviewer.max_changed_lines`, 100 by
 default) and a diff above it can never be `no_concerns_found`. The wrapper raises it through

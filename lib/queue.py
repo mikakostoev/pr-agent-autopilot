@@ -155,7 +155,8 @@ def fixable(item: dict) -> bool:
     return bool(ops.fixable_findings(item.get("verdict") or {}, 1))
 
 
-def step_for(pr: dict, item: dict, automerge: bool, fix: bool = True, max_fixes: int = 2) -> str:
+def step_for(pr: dict, item: dict, automerge: bool, fix: bool = True, max_fixes: int = 2,
+             strict: bool = False) -> str:
     sha = pr["headRefOid"]
     if pr["mergeable"] == "CONFLICTING" and item.get("conflict_sha") != sha:
         return "conflict"
@@ -164,8 +165,8 @@ def step_for(pr: dict, item: dict, automerge: bool, fix: bool = True, max_fixes:
     if fix and item.get("fix_sha") != sha and int(item.get("fix_attempts") or 0) < max_fixes \
             and fixable(item):
         return "fix"
-    if automerge and not item.get("merged"):
-        ok, _why = ops.mergeable_by_us(pr, {"review": item.get("verdict") or {}})
+    if automerge and not item.get("merged") and int(item.get("attempts") or 0) < 3:
+        ok, _why = ops.mergeable_by_us(pr, {"review": item.get("verdict") or {}}, strict=strict)
         return "merge" if ok else "done"
     return "done"
 
@@ -259,7 +260,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                     log("time budget exhausted — the rest continues in the next cycle")
                     break
                 step = step_for(current, item, not args.no_automerge,
-                                fix=not args.no_fix, max_fixes=args.max_fixes)
+                                fix=not args.no_fix, max_fixes=args.max_fixes,
+                                strict=args.strict_gates)
                 if step == "done":
                     break
                 log(f"  #{current['number']} {current['headRefName']}: step {step}")
@@ -343,6 +345,8 @@ def main() -> int:
                    help="never apply review suggestions to the PR branch")
     r.add_argument("--max-fixes", type=int, default=2,
                    help="fix attempts per PR before leaving it to a human (default 2)")
+    r.add_argument("--strict-gates", action="store_true",
+                   help="also require CI, human authors and sensitive-path checks before merging")
     r.add_argument("--caffeinate", action="store_true")
     r.set_defaults(func=cmd_run)
     sub.add_parser("status").set_defaults(func=cmd_status)

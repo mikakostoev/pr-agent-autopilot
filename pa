@@ -293,20 +293,22 @@ EOF
         --repo) repo="${2:?}"; shift 2 ;;
         --dry) dry=1; shift ;;
         --method) method="$2"; shift 2 ;;
+        --strict) args_strict=1; shift ;;
         *) die "unknown flag: $1" ;;
       esac
     done
     repo="$(repo_arg "$repo")"
-    [ -n "$repo" ] || die "usage: ./pa automerge --repo owner/name [--dry] [--method squash]"
+    [ -n "$repo" ] || die "usage: ./pa automerge --repo owner/name [--dry] [--method squash] [--strict]"
     args=(automerge --repo "$repo" --method "$method")
     [ "$dry" -eq 1 ] && args+=(--dry)
+    [ "${args_strict:-0}" -eq 1 ] && args+=(--strict)
     py "$CONFLICTS" "${args[@]}"
     ;;
 
   cycle)
     need_pr_agent
     need gh
-    repo=""; dry=0; nomerge=0; budget=20; maxfiles=250; nofix=0; maxfixes=2
+    repo=""; dry=0; nomerge=0; budget=20; maxfiles=250; nofix=0; maxfixes=2; strict=0
     while [ $# -gt 0 ]; do
       case "$1" in
         --repo) repo="${2:?}"; shift 2 ;;
@@ -316,15 +318,17 @@ EOF
         --max-files) maxfiles="$2"; shift 2 ;;
         --no-fix) nofix=1; shift ;;
         --max-fixes) maxfixes="$2"; shift 2 ;;
+        --strict-gates) strict=1; shift ;;
         *) die "unknown flag: $1" ;;
       esac
     done
     repo="$(repo_arg "$repo")"
-    [ -n "$repo" ] || die "usage: ./pa cycle --repo owner/name [--dry] [--no-merge] [--no-fix] [--budget-min 20] [--max-files 250] [--max-fixes 2]"
+    [ -n "$repo" ] || die "usage: ./pa cycle --repo owner/name [--dry] [--no-merge] [--no-fix] [--strict-gates] [--budget-min 20] [--max-files 250] [--max-fixes 2]"
     args=(run --repo "$repo" --budget-min "$budget" --max-files "$maxfiles" --max-fixes "$maxfixes")
     [ "$dry" -eq 1 ] && args+=(--dry)
     [ "$nomerge" -eq 1 ] && args+=(--no-automerge)
     [ "$nofix" -eq 1 ] && args+=(--no-fix)
+    [ "$strict" -eq 1 ] && args+=(--strict-gates)
     py "$QUEUE" "${args[@]}"
     ;;
 

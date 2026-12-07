@@ -56,6 +56,28 @@ def uv_bin() -> str:
     return found
 
 
+def _venv_bin(name: str) -> str | None:
+    """Executable inside the checkout's own .venv, if it is there and runnable."""
+    if os.environ.get("PRAGENT_UV") == "1":
+        return None
+    candidate = pr_agent_home() / ".venv" / "bin" / name
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    return None
+
+
+def pr_agent_argv(*args: str) -> list[str]:
+    """pr-agent command line: the venv binary when present, else `uv run pr-agent`."""
+    exe = _venv_bin("pr-agent")
+    return [exe, *args] if exe else [uv_bin(), "run", "pr-agent", *args]
+
+
+def python_argv(*args: str) -> list[str]:
+    """python command line: the venv interpreter when present, else `uv run python`."""
+    exe = _venv_bin("python")
+    return [exe, *args] if exe else [uv_bin(), "run", "python", *args]
+
+
 def sh(cmd: list[str], cwd: pathlib.Path | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True)
 

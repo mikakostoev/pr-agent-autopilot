@@ -136,7 +136,7 @@ def run_review(pr: dict, dry: bool) -> dict | None:
     url = pr["url"]
     raw = ops.VERDICTS / (ops.slug(url) + ".json")
     raw.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [ops.uv_bin(), "run", "pr-agent", f"--pr_url={url}", f"--json-output={raw}", "review"]
+    cmd = ops.pr_agent_argv(f"--pr_url={url}", f"--json-output={raw}", "review")
     if dry:
         cmd += ["--config.publish_output=false"]
     r = ops.sh(cmd, cwd=ops.pr_agent_home())

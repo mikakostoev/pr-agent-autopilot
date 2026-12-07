@@ -2,10 +2,18 @@
 
 Start with `./pa queue status` and the tails of `<cache>/logs/agent.err` and `agent.log`.
 
+## Every step pays `uv run` overhead
+
+`uv run` adds about 0.2 s per step on top of the work itself; `pa` prefers
+`<PRAGENT_HOME>/.venv/bin/pr-agent` and `.venv/bin/python` when they exist and only falls back
+to `uv run` when they do not. If a step still goes through `uv`, the venv is missing or not
+executable: run `uv sync` in `$PRAGENT_HOME` (or `scripts/bootstrap.sh`). `PRAGENT_UV=1`
+forces the `uv` path, which is useful for reproducing an environment problem but is slower.
+
 ## `./pa doctor` reports a failing check
 
 - `uv` not found → `scripts/bootstrap.sh`, or point `PRAGENT_HOME` at an existing checkout
-  that ships `.tools/uv`.
+  that ships `.tools/uv` (a checkout with a usable `.venv/bin` needs no `uv` at all).
 - Model or key check fails → export `DEEPSEEK_API_KEY` or set `[deepseek] key` in
   `<PRAGENT_HOME>/pr_agent/settings/.secrets.toml`.
 - GitHub check fails → `gh auth login` with the `repo` scope: `gh auth status`.
@@ -39,7 +47,8 @@ CONFIG__REASONING_EFFORT=medium ./pa review <pr_url>
 | `no access / no head sha` | the `gh` token cannot read the PR | `gh auth status`, check the repo |
 | `N files > 250` | more changed files than the guard | `--max-files 600` |
 | `up to date (sha)` | head SHA already reviewed | `--force` |
-| `draft` / `fork` | intentionally out of scope | merge or push from a branch in the same repo |
+| `skip (draft): <url>` | draft PRs are skipped by default (`mine` only) | `--include-drafts` |
+| `fork` | cross-repository PRs are out of scope for `cycle` | push from a branch in the same repo |
 
 PRs with roughly 660+ files also fail PR-Agent's own provider guard
 (`GitHub returned N pull-request files but reported N-1`). That is an integrity check on

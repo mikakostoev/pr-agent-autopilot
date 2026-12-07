@@ -6,7 +6,7 @@
 #   ./pa doctor                      check model, key and settings
 #   ./pa review <pr_url> [--dry]     review one PR (inline comments)
 #   ./pa fix <pr_url>                /improve: committable code suggestions
-#   ./pa mine [--repo o/r] [--limit N] [--dry] [--force] [--max-files 250]
+#   ./pa mine [--repo o/r] [--limit N] [--dry] [--force] [--max-files 250] [--include-drafts]
 #   ./pa watch [minutes]             loop: run `mine` every N minutes (default 15)
 #   ./pa agent install [min] o/r     launchd daemon running `cycle` (default 15 min)
 #   ./pa agent status|remove         inspect or remove the daemon
@@ -23,6 +23,7 @@
 #   PRAGENT_HOME   PR-Agent checkout to drive     (default: ~/pr-agent)
 #   PRAGENT_REPO   default owner/name for --repo  (default: unset)
 #   PRAGENT_CACHE  journal, locks and verdicts    (default: ~/.cache/pr-agent-autopilot)
+#   PRAGENT_UV=1   force `uv run` even when $PRAGENT_HOME/.venv/bin exists
 #   DEEPSEEK_API_KEY, or [deepseek] key in $PRAGENT_HOME/pr_agent/settings/.secrets.toml
 #USAGE_END
 set -euo pipefail
@@ -46,16 +47,28 @@ else
   UV="$(command -v uv || true)"
 fi
 
+# Run the checkout's own virtualenv when it exists: `uv run` costs about 0.2 s per
+# invocation on top of the command itself. PRAGENT_UV=1 forces the uv path back.
+VENV_BIN="$PRAGENT_HOME/.venv/bin"
+use_venv() { [ "${PRAGENT_UV:-0}" != "1" ] && [ -x "$VENV_BIN/pr-agent" ] && [ -x "$VENV_BIN/python" ]; }
+if use_venv; then
+  PR_CMD=("$VENV_BIN/pr-agent")
+  PY_CMD=("$VENV_BIN/python")
+else
+  PR_CMD=("$UV" run pr-agent)
+  PY_CMD=("$UV" run python)
+fi
+
 die() { echo "error: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "missing '$1' on PATH"; }
 need_pr_agent() {
-  [ -n "$UV" ] || die "uv not found: install https://docs.astral.sh/uv/ or run scripts/bootstrap.sh"
+  use_venv || [ -n "$UV" ] || die "uv not found: install https://docs.astral.sh/uv/ or run scripts/bootstrap.sh"
   [ -f "$PRAGENT_HOME/pyproject.toml" ] || die "no PR-Agent checkout at $PRAGENT_HOME (set PRAGENT_HOME or run scripts/bootstrap.sh)"
 }
 usage() { awk '/^#USAGE_BEGIN/{f=1;next} /^#USAGE_END/{f=0} f' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
-pr() { ( cd "$PRAGENT_HOME" && "$UV" run pr-agent "$@" ); }
-py() { ( cd "$PRAGENT_HOME" && "$UV" run python "$@" ); }
+pr() { ( cd "$PRAGENT_HOME" && "${PR_CMD[@]}" "$@" ); }
+py() { ( cd "$PRAGENT_HOME" && "${PY_CMD[@]}" "$@" ); }
 repo_arg() { [ -n "$1" ] && echo "$1" || echo "${PRAGENT_REPO:-}"; }
 
 state_file() { echo "$STATE_DIR/$(echo "$1" | tr '/:' '__').sha"; }
@@ -118,7 +131,7 @@ case "$cmd" in
   mine)
     need_pr_agent
     need gh
-    limit=25; dry=0; force=0; maxfiles=250; repo=""
+    limit=25; dry=0; force=0; maxfiles=250; repo=""; incdrafts=0
     while [ $# -gt 0 ]; do
       case "$1" in
         --limit) limit="$2"; shift 2 ;;
@@ -126,15 +139,39 @@ case "$cmd" in
         --force) force=1; shift ;;
         --max-files) maxfiles="$2"; shift 2 ;;
         --repo) repo="$2"; shift 2 ;;
+        --include-drafts) incdrafts=1; shift ;;
         *)       die "unknown flag: $1" ;;
       esac
     done
     rflag=(); repo="$(repo_arg "$repo")"; [ -n "$repo" ] && rflag=(--repo "$repo")
-    list=$( { gh search prs --author=@me --state=open --limit "$limit" ${rflag[@]+"${rflag[@]}"} --json url --jq '.[].url'
-              gh search prs --review-requested=@me --state=open --limit "$limit" ${rflag[@]+"${rflag[@]}"} --json url --jq '.[].url'
+    hits=$( { gh search prs --author=@me --state=open --limit "$limit" ${rflag[@]+"${rflag[@]}"} --json url,isDraft --jq '.[] | "\(.url) \(.isDraft)"'
+              gh search prs --review-requested=@me --state=open --limit "$limit" ${rflag[@]+"${rflag[@]}"} --json url,isDraft --jq '.[] | "\(.url) \(.isDraft)"'
             } 2>/dev/null | sort -u || true )
+    list=""; drafts=""
+    while read -r u isdraft; do
+      [ -n "$u" ] || continue
+      if [ "$isdraft" = "true" ]; then drafts="$drafts$u"$'\n'; else list="$list$u"$'\n'; fi
+    done <<EOF
+$hits
+EOF
     count=$(printf '%s' "$list" | grep -c . || true)
-    [ "$count" -gt 0 ] || { echo "no open PRs for @$(gh api user --jq .login)"; exit 0; }
+    ndrafts=$(printf '%s' "$drafts" | grep -c . || true)
+    if [ "$incdrafts" -eq 1 ]; then
+      list="$list$drafts"; count=$((count + ndrafts))
+    elif [ "$ndrafts" -gt 0 ]; then
+      echo "$(date '+%F %T') skipping $ndrafts draft PR(s); --include-drafts reviews them"
+      while IFS= read -r u; do
+        [ -n "$u" ] || continue
+        echo "  skip (draft): $u"
+      done <<EOF
+$drafts
+EOF
+    fi
+    if [ "$count" -eq 0 ]; then
+      [ "$ndrafts" -eq 0 ] && echo "no open PRs for @$(gh api user --jq .login)" \
+        || echo "no reviewable open PRs for @$(gh api user --jq .login) ($ndrafts draft)"
+      exit 0
+    fi
     echo "$(date '+%F %T') found $count PR(s)"
     rc=0
     while IFS= read -r u; do
@@ -283,13 +320,13 @@ EOF
   poll)
     need_pr_agent
     echo "watching GitHub notifications for @mentions (Ctrl-C to stop)..."
-    ( cd "$PRAGENT_HOME" && "$UV" run python -m pr_agent.servers.github_polling )
+    py -m pr_agent.servers.github_polling
     ;;
 
   app)
     need_pr_agent
     echo "GitHub App webhook server on :${PORT:-3000} (path /api/v1/github_webhooks)"
-    ( cd "$PRAGENT_HOME" && PORT="${PORT:-3000}" "$UV" run python -m pr_agent.servers.github_app )
+    PORT="${PORT:-3000}" py -m pr_agent.servers.github_app
     ;;
 
   actions-install)

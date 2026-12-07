@@ -1,16 +1,23 @@
 # Command reference
 
-`./pa` is a thin wrapper: it locates the PR-Agent checkout, runs `pr-agent` inside its `uv`
-environment, and adds the stateful workflows below. Every command forwards unknown flags
-to PR-Agent itself, so `--config.<key>=<value>` overrides work everywhere.
+`./pa` is a thin wrapper: it locates the PR-Agent checkout, runs `pr-agent` from that
+checkout's own virtualenv (falling back to `uv run`), and adds the stateful workflows below.
+Every command forwards unknown flags to PR-Agent itself, so `--config.<key>=<value>`
+overrides work everywhere.
+
+`pr-agent` and `python` are taken from `<PRAGENT_HOME>/.venv/bin` whenever they exist and are
+executable, which avoids `uv`'s per-invocation overhead (about 0.2 s per step, and the daemon
+pays it on every review). Otherwise, or with `PRAGENT_UV=1`, the wrapper runs
+`uv run pr-agent` / `uv run python` using a pinned `.tools/uv` or `uv` on `PATH`.
 
 ## Environment
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PRAGENT_HOME` | `~/pr-agent` | PR-Agent checkout to drive; a pinned `.tools/uv` inside it is preferred over `uv` on `PATH` |
+| `PRAGENT_HOME` | `~/pr-agent` | PR-Agent checkout to drive; its `.venv/bin` is used when present, else a pinned `.tools/uv` or `uv` on `PATH` |
 | `PRAGENT_REPO` | unset | default `owner/name` for `--repo` |
 | `PRAGENT_CACHE` | `${XDG_CACHE_HOME:-~/.cache}/pr-agent-autopilot` | journal, locks, verdicts, clones, logs |
+| `PRAGENT_UV` | unset | `PRAGENT_UV=1` forces `uv run` even when `<PRAGENT_HOME>/.venv/bin` exists |
 | `DEEPSEEK_API_KEY` | from `.secrets.toml` | model key |
 | `CONFIG__MODEL`, `CONFIG__REASONING_EFFORT` | from settings | per-invocation model overrides |
 
@@ -34,10 +41,15 @@ so re-reviewing a PR updates the existing comment instead of stacking new ones.
 ./pa mine                                  # PRs you authored or were asked to review
 ./pa mine --limit 50                       # raise the search limit (default 25)
 ./pa mine --repo owner/name                # restrict to one repository
+./pa mine --include-drafts                 # also review draft PRs (skipped by default)
 ./pa mine --dry                            # no publishing, no state written
 ./pa mine --force                          # re-review even unchanged head SHAs
 ./pa mine --max-files 600                  # raise the changed-files guard (default 250)
 ```
+
+Draft PRs are skipped by default — they are usually still in flux and each one is a paid
+model call. They are listed once as `skip (draft): <url>`; `--include-drafts` reviews them
+like any other PR. `./pa cycle` skips drafts unconditionally.
 
 Behaviour per PR:
 

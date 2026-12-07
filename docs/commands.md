@@ -110,6 +110,7 @@ Anything else is skipped with the reason in the log.
 ./pa cycle --repo owner/name --dry              # full pass, nothing published or pushed
 ./pa cycle --repo owner/name --no-merge         # never merge in this pass
 ./pa cycle --repo owner/name --budget-min 5     # stop starting new work after 5 minutes
+./pa cycle --repo owner/name --max-files 600    # raise the changed-files guard (default 250)
 ./pa queue status                               # journal summary, interrupted step, errors
 ./pa queue unlock                               # clear a stuck lock and inflight step
 ```

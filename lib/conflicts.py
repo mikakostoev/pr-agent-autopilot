@@ -79,7 +79,7 @@ def open_prs(repo: str, limit: int = 50) -> list[dict]:
     return gh_json([
         "pr", "list", "--repo", repo, "--state", "open", "--limit", str(limit),
         "--json", "url,number,title,isDraft,mergeable,headRefOid,headRefName,baseRefName,"
-                  "isCrossRepository,headRepositoryOwner,latestReviews,reviewDecision",
+                  "isCrossRepository,headRepositoryOwner,latestReviews,reviewDecision,changedFiles",
     ])
 
 

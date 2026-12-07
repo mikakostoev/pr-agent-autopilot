@@ -43,7 +43,8 @@ CONFIG__REASONING_EFFORT=medium ./pa review <pr_url>
 
 PRs with roughly 660+ files also fail PR-Agent's own provider guard
 (`GitHub returned N pull-request files but reported N-1`). That is an integrity check on
-pagination inside PR-Agent; skip such PRs or split them.
+pagination inside PR-Agent; skip such PRs or split them. `./pa cycle` skips them up front
+with `skip (N files > 250)`; raise the guard with `--max-files`.
 
 ## Conflicts are not resolved
 
@@ -69,6 +70,15 @@ or force it after confirming nothing is running:
 ```bash
 ./pa queue unlock
 ```
+
+## `agent.log` says `no PR-Agent checkout at ~/pr-agent`
+
+`PRAGENT_HOME` defaults to `~/pr-agent`, so a checkout that lives elsewhere (for example
+`~/Projects/pr-agent`) is not found. Export it in your shell **and** reinstall the daemon:
+`./pa agent install` bakes the current value into the launchd plist. Check with
+`launchctl print gui/$(id -u)/dev.pragent.autopilot | grep PRAGENT_HOME`; if it points at a
+removed checkout (an old `ProgramArguments`/`WorkingDirectory`), remove the job
+(`./pa agent remove`) and reinstall it from the current checkout.
 
 ## launchd job does not run after sleep
 

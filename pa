@@ -256,19 +256,20 @@ EOF
   cycle)
     need_pr_agent
     need gh
-    repo=""; dry=0; nomerge=0; budget=20
+    repo=""; dry=0; nomerge=0; budget=20; maxfiles=250
     while [ $# -gt 0 ]; do
       case "$1" in
         --repo) repo="${2:?}"; shift 2 ;;
         --dry) dry=1; shift ;;
         --no-merge) nomerge=1; shift ;;
         --budget-min) budget="$2"; shift 2 ;;
+        --max-files) maxfiles="$2"; shift 2 ;;
         *) die "unknown flag: $1" ;;
       esac
     done
     repo="$(repo_arg "$repo")"
-    [ -n "$repo" ] || die "usage: ./pa cycle --repo owner/name [--dry] [--no-merge] [--budget-min 20]"
-    args=(run --repo "$repo" --budget-min "$budget")
+    [ -n "$repo" ] || die "usage: ./pa cycle --repo owner/name [--dry] [--no-merge] [--budget-min 20] [--max-files 250]"
+    args=(run --repo "$repo" --budget-min "$budget" --max-files "$maxfiles")
     [ "$dry" -eq 1 ] && args+=(--dry)
     [ "$nomerge" -eq 1 ] && args+=(--no-automerge)
     py "$QUEUE" "${args[@]}"

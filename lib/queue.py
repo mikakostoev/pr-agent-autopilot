@@ -213,6 +213,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                 break
             if pr["isDraft"] or pr["isCrossRepository"]:
                 continue
+            if int(pr.get("changedFiles") or 0) > args.max_files:
+                log(f"  #{pr['number']} {pr['headRefName']}: skip "
+                    f"({pr['changedFiles']} files > {args.max_files}); PR-Agent cannot fetch that many")
+                continue
             item = items.setdefault(pr["url"], {})
             if item.get("sha") != pr["headRefOid"]:
                 item.clear()
@@ -281,6 +285,7 @@ def main() -> int:
     r.add_argument("--dry", action="store_true")
     r.add_argument("--budget-min", type=int, default=20)
     r.add_argument("--limit", type=int, default=50)
+    r.add_argument("--max-files", type=int, default=250)
     r.add_argument("--no-automerge", action="store_true")
     r.add_argument("--caffeinate", action="store_true")
     r.set_defaults(func=cmd_run)

@@ -64,11 +64,20 @@ with `skip (N files > 250)`; raise the guard with `--max-files`.
 - `unbalanced brackets` / `conflict markers left` — same, nothing was pushed.
 - Nothing is ever pushed to forks or to the base branch.
 
+## A fix was not pushed
+
+`fix` only pushes what it can prove: the snippet must occur exactly once (indentation is
+ignored) and a patched Rust file must still parse with `rustfmt`. The log line
+`skip <file>: snippet not found exactly once` (or `patch does not parse`) means the finding
+stayed with you on purpose. `./pa fix <pr_url> --apply --dry` shows the diff it would push.
+After `--max-fixes` pushes the PR is left to a human even if new findings appear.
+
 ## Auto-merge does nothing
 
 Run `./pa automerge --repo owner/name --dry`: it prints `skip #N: <reason>` per PR. The most
-common reasons are a missing fresh verdict (review first, or the head SHA moved) and a
-verdict that is not `no_concerns_found`. The gate list is in
+common reasons are a missing fresh verdict (review first, or the head SHA moved), a verdict
+that is not `no_concerns_found`, and a red CI check. A huge PR is not a reason any more:
+the changed-line cap is raised to `PRAGENT_MAX_CHANGED_LINES` (default 1000000). The gate list is in
 [architecture](architecture.md#auto-merge-gates).
 
 ## "a cycle is already running"

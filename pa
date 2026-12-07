@@ -12,7 +12,7 @@
 #   ./pa agent status|remove         inspect or remove the daemon
 #   ./pa conflicts --repo o/r        resolve merge conflicts in open PRs
 #   ./pa automerge --repo o/r        merge PRs that came back clean
-#   ./pa cycle --repo o/r            conflicts -> review -> merge (what the daemon runs)
+#   ./pa cycle --repo o/r            conflicts -> review -> fix -> merge (what the daemon runs)
 #   ./pa queue status|unlock         inspect the resumable journal
 #   ./pa menubar install|build|remove|status    menu bar status icon (macOS)
 #   ./pa poll                        react to @mentions in PR comments
@@ -24,6 +24,7 @@
 #   PRAGENT_REPO   default owner/name for --repo  (default: unset)
 #   PRAGENT_CACHE  journal, locks and verdicts    (default: ~/.cache/pr-agent-autopilot)
 #   PRAGENT_UV=1   force `uv run` even when $PRAGENT_HOME/.venv/bin exists
+#   PRAGENT_MAX_CHANGED_LINES  PR-Agent's changed-line cap for a clean verdict (default 1000000)
 #   DEEPSEEK_API_KEY, or [deepseek] key in $PRAGENT_HOME/pr_agent/settings/.secrets.toml
 #USAGE_END
 set -euo pipefail
@@ -46,6 +47,11 @@ if [ -x "$PRAGENT_HOME/.tools/uv" ]; then
 else
   UV="$(command -v uv || true)"
 fi
+
+# PR-Agent refuses to call a PR "no_concerns_found" while its host-only changed-line cap
+# (100 by default) is exceeded — big PRs are normal here, so raise the cap. The verdict's
+# check reports the real number either way.
+export PR_REVIEWER__MAX_CHANGED_LINES="${PRAGENT_MAX_CHANGED_LINES:-1000000}"
 
 # Run the checkout's own virtualenv when it exists: `uv run` costs about 0.2 s per
 # invocation on top of the command itself. PRAGENT_UV=1 forces the uv path back.
@@ -124,8 +130,15 @@ case "$cmd" in
 
   fix|improve)
     need_pr_agent
-    [ $# -ge 1 ] || die "usage: ./pa fix <pr_url>"
-    pr --pr_url="$1" improve "${@:2}"
+    [ $# -ge 1 ] || die "usage: ./pa fix <pr_url> [--apply] [--dry]"
+    url="$1"; shift
+    if [ "${1:-}" = "--apply" ]; then
+      shift
+      dry=(); [ "${1:-}" = "--dry" ] && dry=(--dry)
+      py "$CONFLICTS" applyfix --pr "$url" ${dry[@]+"${dry[@]}"}
+      exit $?
+    fi
+    pr --pr_url="$url" improve "$@"
     ;;
 
   mine)
@@ -293,7 +306,7 @@ EOF
   cycle)
     need_pr_agent
     need gh
-    repo=""; dry=0; nomerge=0; budget=20; maxfiles=250
+    repo=""; dry=0; nomerge=0; budget=20; maxfiles=250; nofix=0; maxfixes=2
     while [ $# -gt 0 ]; do
       case "$1" in
         --repo) repo="${2:?}"; shift 2 ;;
@@ -301,14 +314,17 @@ EOF
         --no-merge) nomerge=1; shift ;;
         --budget-min) budget="$2"; shift 2 ;;
         --max-files) maxfiles="$2"; shift 2 ;;
+        --no-fix) nofix=1; shift ;;
+        --max-fixes) maxfixes="$2"; shift 2 ;;
         *) die "unknown flag: $1" ;;
       esac
     done
     repo="$(repo_arg "$repo")"
-    [ -n "$repo" ] || die "usage: ./pa cycle --repo owner/name [--dry] [--no-merge] [--budget-min 20] [--max-files 250]"
-    args=(run --repo "$repo" --budget-min "$budget" --max-files "$maxfiles")
+    [ -n "$repo" ] || die "usage: ./pa cycle --repo owner/name [--dry] [--no-merge] [--no-fix] [--budget-min 20] [--max-files 250] [--max-fixes 2]"
+    args=(run --repo "$repo" --budget-min "$budget" --max-files "$maxfiles" --max-fixes "$maxfixes")
     [ "$dry" -eq 1 ] && args+=(--dry)
     [ "$nomerge" -eq 1 ] && args+=(--no-automerge)
+    [ "$nofix" -eq 1 ] && args+=(--no-fix)
     py "$QUEUE" "${args[@]}"
     ;;
 

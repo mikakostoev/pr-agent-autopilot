@@ -18,6 +18,7 @@ pays it on every review). Otherwise, or with `PRAGENT_UV=1`, the wrapper runs
 | `PRAGENT_REPO` | unset | default `owner/name` for `--repo` |
 | `PRAGENT_CACHE` | `${XDG_CACHE_HOME:-~/.cache}/pr-agent-autopilot` | journal, locks, verdicts, clones, logs |
 | `PRAGENT_UV` | unset | `PRAGENT_UV=1` forces `uv run` even when `<PRAGENT_HOME>/.venv/bin` exists |
+| `PRAGENT_MAX_CHANGED_LINES` | `1000000` | PR-Agent's changed-line cap for a clean verdict; `100` restores stock behaviour |
 | `DEEPSEEK_API_KEY` | from `.secrets.toml` | model key |
 | `CONFIG__MODEL`, `CONFIG__REASONING_EFFORT` | from settings | per-invocation model overrides |
 
@@ -118,14 +119,22 @@ Anything else is skipped with the reason in the log.
 ## Cycle: `cycle` and `queue`
 
 ```bash
-./pa cycle --repo owner/name                    # conflicts -> review -> merge, one pass
+./pa cycle --repo owner/name                    # conflicts -> review -> fix -> merge, one pass
 ./pa cycle --repo owner/name --dry              # full pass, nothing published or pushed
 ./pa cycle --repo owner/name --no-merge         # never merge in this pass
 ./pa cycle --repo owner/name --budget-min 5     # stop starting new work after 5 minutes
 ./pa cycle --repo owner/name --max-files 600    # raise the changed-files guard (default 250)
+./pa cycle --repo owner/name --max-fixes 1      # fix attempts per PR (default 2)
+./pa cycle --repo owner/name --no-fix           # review only, never push fixes
 ./pa queue status                               # journal summary, interrupted step, errors
 ./pa queue unlock                               # clear a stuck lock and inflight step
 ```
+
+A PR is visited up to four times in one cycle: `review -> fix -> review -> merge`. `fix`
+applies the `existing_code`/`improved_code` snippets from the verdict to a throwaway
+worktree, validates them (a patched Rust file must still parse), pushes to the PR branch and
+re-reviews the new head in the same run. `./pa fix <pr_url> --apply [--dry]` does one apply
+by hand.
 
 A cycle takes `cycle.lock` (PID + host + timestamp). A second cycle exits immediately; a
 lock whose PID is dead or older than three hours is taken over.

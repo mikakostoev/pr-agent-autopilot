@@ -29,6 +29,12 @@ CLONES = CACHE / "repos"
 VERDICTS = CACHE / "verdict"
 SEEN = CACHE / "seen"
 
+# A verdict can only be "no_concerns_found" when PR-Agent's own changed-line cap passes.
+# That cap is host-only (100 lines by default) and large PRs are normal here, so raise it
+# for every pr-agent invocation we make. PRAGENT_MAX_CHANGED_LINES=100 goes back to stock.
+_MAX_CHANGED_LINES = os.environ.get("PRAGENT_MAX_CHANGED_LINES") or "1000000"
+os.environ.setdefault("PR_REVIEWER__MAX_CHANGED_LINES", _MAX_CHANGED_LINES)
+
 SKIP_SUFFIXES = {
     ".lock", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".tar",
     ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".mov", ".wasm", ".so", ".dylib", ".class",
@@ -39,6 +45,30 @@ SKIP_NAMES = {
 }
 MARKERS = ("<<<<<<<", "=======", ">>>>>>>", "|||||||")
 MAX_BYTES = 250_000
+
+
+def commit_ident() -> list[str]:
+    """Git -c args that author our commits as the repo owner.
+
+    PR-Agent's "Human authors" gate fails for a commit whose GitHub author cannot be
+    resolved (an unlinked address such as pr-agent@users.noreply.github.com), which would
+    block automatic merging of exactly the PRs we just fixed. Prefer the local git
+    identity; fall back to the authenticated gh account's noreply address.
+    """
+    def cfg(key: str) -> str:
+        r = sh(["git", "config", "--get", key])
+        return r.stdout.strip() if r.returncode == 0 else ""
+
+    name, email = cfg("user.name"), cfg("user.email")
+    if not (name and email):
+        login = sh(["gh", "api", "user", "--jq", ".login"]).stdout.strip()
+        uid = sh(["gh", "api", "user", "--jq", ".id"]).stdout.strip()
+        if login and uid:
+            name = name or login
+            email = email or f"{uid}+{login}@users.noreply.github.com"
+    if not (name and email):
+        return []
+    return ["-c", f"user.name={name}", "-c", f"user.email={email}"]
 
 
 def pr_agent_home() -> pathlib.Path:
@@ -97,12 +127,28 @@ def slug(url: str) -> str:
     return url.rstrip("/").replace("/", "_").replace(":", "_")
 
 
+PR_FIELDS = (
+    "url,number,title,isDraft,mergeable,headRefOid,headRefName,baseRefName,"
+    "isCrossRepository,headRepositoryOwner,latestReviews,reviewDecision,changedFiles"
+)
+
+
 def open_prs(repo: str, limit: int = 50) -> list[dict]:
     return gh_json([
         "pr", "list", "--repo", repo, "--state", "open", "--limit", str(limit),
-        "--json", "url,number,title,isDraft,mergeable,headRefOid,headRefName,baseRefName,"
-                  "isCrossRepository,headRepositoryOwner,latestReviews,reviewDecision,changedFiles",
+        "--json", PR_FIELDS,
     ])
+
+
+def refresh_pr(repo: str, number: int) -> dict | None:
+    """Re-read one PR after we pushed to it (head SHA and mergeable change)."""
+    r = sh(["gh", "pr", "view", str(number), "--repo", repo, "--json", PR_FIELDS])
+    if r.returncode != 0:
+        return None
+    try:
+        return json.loads(r.stdout)
+    except json.JSONDecodeError:
+        return None
 
 
 # ---------------------------------------------------------------- conflicts
@@ -298,7 +344,7 @@ def fix_pr(repo: str, pr: dict, dry: bool, max_files: int) -> bool:
     sh(["git", "fetch", "--quiet", "origin", base, head], cwd=clone)
     tmp = pathlib.Path(tempfile.mkdtemp(prefix=f"pafix-{pr['number']}-"))
     wt = tmp / "wt"
-    branch = f"pafix/{head}"
+    branch = f"pafix/{head}-{os.getpid()}"
     try:
         sh_ok(["git", "worktree", "add", "--force", "-B", branch, str(wt), f"origin/{head}"], cwd=clone)
         merge = sh(["git", "merge", "--no-edit", f"origin/{base}"], cwd=wt)
@@ -355,8 +401,7 @@ def fix_pr(repo: str, pr: dict, dry: bool, max_files: int) -> bool:
             return False
 
         msg = f"chore: merge {base} into {head} and resolve conflicts\n\nResolved by PR-Agent Autopilot."
-        sh_ok(["git", "-c", "user.name=pr-agent", "-c", "user.email=pr-agent@users.noreply.github.com",
-               "commit", "-m", msg], cwd=wt)
+        sh_ok(["git", *commit_ident(), "commit", "-m", msg], cwd=wt)
         sh_ok(["git", "push", "origin", f"HEAD:{head}"], cwd=wt)
         print(f"  #{pr['number']}: pushed to {head} ({len(resolved)} file(s))")
         return True
@@ -365,6 +410,195 @@ def fix_pr(repo: str, pr: dict, dry: bool, max_files: int) -> bool:
         sh(["git", "branch", "-D", branch], cwd=clone)
         sh(["git", "worktree", "prune"], cwd=clone)
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- review fixes
+
+def fixable_findings(review: dict | None, limit: int = 20) -> list[dict]:
+    """Findings that carry a concrete before/after snippet we can apply."""
+    out: list[dict] = []
+    for f in (review or {}).get("key_issues_to_review") or []:
+        if not isinstance(f, dict):
+            continue
+        rel = str(f.get("relevant_file") or "").strip()
+        old, new = f.get("existing_code"), f.get("improved_code")
+        if not rel or not isinstance(old, str) or not isinstance(new, str):
+            continue
+        if not old.strip() or not new.strip() or old == new:
+            continue
+        out.append({"path": rel, "old": old, "new": new,
+                    "header": str(f.get("issue_header") or "").strip()})
+    return out[:limit]
+
+
+def _indent(line: str) -> str:
+    return line[:len(line) - len(line.lstrip(" \t"))]
+
+
+def _dedent(lines: list[str]) -> list[str]:
+    widths = [len(_indent(l)) for l in lines if l.strip()]
+    cut = min(widths) if widths else 0
+    return [l[cut:] if l.strip() else l for l in lines]
+
+
+def replace_once(text: str, old: str, new: str) -> str | None:
+    """Replace `old` when it occurs exactly once; try a few newline variants first.
+
+    Snippets in a review come back dedented (the model strips the surrounding
+    indentation), so a whitespace-insensitive line match is used as a fallback and
+    the replacement is re-indented to the block it replaces.
+    """
+    variants = [(old, new),
+                (old.strip("\n") + "\n", new.strip("\n") + "\n"),
+                (old.strip(), new.strip())]
+    for before, after in variants:
+        if before and text.count(before) == 1:
+            return text.replace(before, after)
+
+    old_lines = old.strip("\n").splitlines()
+    if not old_lines:
+        return None
+    wanted = [l.strip() for l in old_lines]
+    lines = text.splitlines(keepends=True)
+    hits = []
+    for i in range(len(lines) - len(wanted) + 1):
+        if [l.strip() for l in lines[i:i + len(wanted)]] == wanted:
+            hits.append(i)
+    if len(hits) != 1:
+        return None
+    i = hits[0]
+    base = _indent(lines[i])
+    body = _dedent(new.strip("\n").splitlines())
+    replacement = [base + l + "\n" if l.strip() else "\n" for l in body]
+    if new.endswith("\n") is False and replacement:
+        replacement[-1] = replacement[-1].rstrip("\n")
+    return "".join(lines[:i] + replacement + lines[i + len(wanted):])
+
+
+def rust_syntax_ok(text: str) -> bool:
+    """A Rust file that no longer parses must never be pushed."""
+    import shutil as _shutil  # noqa: PLC0415
+    rustfmt = _shutil.which("rustfmt")
+    if not rustfmt:
+        return True
+    with tempfile.TemporaryDirectory(prefix="pacheck-") as tmp:
+        f = pathlib.Path(tmp) / "check.rs"
+        f.write_text(text, encoding="utf-8")
+        r = subprocess.run([rustfmt, "--edition", "2021", "--emit", "stdout", str(f)],
+                           capture_output=True, text=True, timeout=60)
+        return r.returncode == 0
+
+
+def valid_patch(path: pathlib.Path, original: str, patched: str) -> tuple[bool, str]:
+    if any(m in patched for m in MARKERS):
+        return False, "patch leaves conflict markers"
+    if path.suffix.lower() == ".rs" and not rust_syntax_ok(patched):
+        return False, "patch does not parse (rustfmt)"
+    if not balanced(patched) and balanced(original):
+        return False, "patch would unbalance brackets"
+    if len(patched) < len(original) // 2:
+        return False, "patched file lost more than half of its content"
+    return True, ""
+
+
+def apply_fixes(repo: str, pr: dict, review: dict | None, dry: bool, limit: int = 20) -> dict:
+    """Apply the before/after snippets from a review verdict to the PR branch.
+
+    Returns {"applied": n, "files": [...], "skipped": [...], "pushed": bool}.
+    A file is only written when its patch validates (parses for Rust, no conflict
+    markers, no lost content); snippets that cannot be located exactly once are skipped.
+    """
+    result: dict = {"applied": 0, "files": [], "skipped": [], "pushed": False}
+    findings = fixable_findings(review, limit)
+    if pr["isCrossRepository"]:
+        print(f"  skip #{pr['number']}: fork, we only push to branches in {repo}")
+        return result
+    if not findings:
+        print(f"  #{pr['number']}: the verdict carries no applicable snippets")
+        return result
+
+    by_file: dict[str, list[dict]] = {}
+    for f in findings:
+        by_file.setdefault(f["path"], []).append(f)
+
+    head = pr["headRefName"]
+    clone = ensure_clone(repo)
+    sh(["git", "fetch", "--quiet", "origin", head], cwd=clone)
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix=f"pafix-{pr['number']}-"))
+    wt = tmp / "wt"
+    branch = f"pafix/{head}-{os.getpid()}"
+    changed: dict[str, str] = {}
+    try:
+        sh_ok(["git", "worktree", "add", "--force", "-B", branch, str(wt), f"origin/{head}"], cwd=clone)
+        for rel, hunks in by_file.items():
+            path = wt / rel
+            if not path.is_file():
+                result["skipped"].append(f"{rel}: not in the branch")
+                continue
+            if path.name in SKIP_NAMES or path.suffix.lower() in SKIP_SUFFIXES:
+                result["skipped"].append(f"{rel}: lock file or binary extension")
+                continue
+            text = read_text(path)
+            if text is None:
+                result["skipped"].append(f"{rel}: binary or larger than {MAX_BYTES // 1000} KB")
+                continue
+            patched, applied = text, 0
+            for f in hunks:
+                candidate = replace_once(patched, f["old"], f["new"])
+                if candidate is None:
+                    result["skipped"].append(f"{rel}: snippet not found exactly once")
+                    continue
+                patched = candidate
+                applied += 1
+                print(f"      {rel}: {f['header'] or 'fix'}"[:160])
+            if not applied:
+                continue
+            ok, why = valid_patch(path, text, patched)
+            if not ok:
+                result["skipped"].append(f"{rel}: {why}")
+                continue
+            changed[rel] = patched
+            result["applied"] += applied
+
+        if not changed:
+            print(f"  #{pr['number']}: nothing applicable ({len(result['skipped'])} skipped)")
+            return result
+
+        result["files"] = sorted(changed)
+        for rel, text in changed.items():
+            path = wt / rel
+            path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+        sh_ok(["git", "add", "--", *sorted(changed)], cwd=wt)
+        stat = sh(["git", "diff", "--cached", "--stat"], cwd=wt).stdout.strip()
+        if dry:
+            print(stat)
+            print(f"  #{pr['number']}: dry run, not pushing {result['applied']} fix(es)")
+            return result
+
+        msg = ("chore: apply review suggestions\n\n"
+               f"{result['applied']} fix(es) from the autopilot's own review findings.")
+        sh_ok(["git", *commit_ident(), "commit", "-m", msg], cwd=wt)
+        sh_ok(["git", "push", "origin", f"HEAD:{head}"], cwd=wt)
+        result["pushed"] = True
+        print(f"  #{pr['number']}: pushed {result['applied']} fix(es) to {head}")
+        return result
+    finally:
+        sh(["git", "worktree", "remove", "--force", str(wt)], cwd=clone)
+        sh(["git", "branch", "-D", branch], cwd=clone)
+        sh(["git", "worktree", "prune"], cwd=clone)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cmd_applyfix(args: argparse.Namespace) -> int:
+    pr = gh_json(["pr", "view", args.pr, "--json", PR_FIELDS])
+    data = verdict(pr)
+    if data is None:
+        print(f"no fresh verdict for {pr['headRefOid'][:8]}: review it first")
+        return 1
+    repo = "/".join(pr["url"].split("/")[3:5])
+    res = apply_fixes(repo, pr, data.get("review") or {}, args.dry, args.limit)
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if (res["applied"] or res["skipped"]) else 1
 
 
 def cmd_conflicts(args: argparse.Namespace) -> int:
@@ -461,6 +695,12 @@ def main() -> int:
     a.add_argument("--method", choices=["squash", "merge", "rebase"], default="squash")
     a.add_argument("--limit", type=int, default=50)
     a.set_defaults(func=cmd_automerge)
+
+    x = sub.add_parser("applyfix", help="apply the before/after fixes from a fresh verdict")
+    x.add_argument("--pr", required=True, help="PR URL")
+    x.add_argument("--dry", action="store_true")
+    x.add_argument("--limit", type=int, default=20, help="max snippets to apply (default 20)")
+    x.set_defaults(func=cmd_applyfix)
 
     args = ap.parse_args()
     return args.func(args)

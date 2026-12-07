@@ -81,7 +81,9 @@ for each open PR (not draft, not from a fork):
     1. conflict  merge origin/<base> in a throwaway worktree; if it conflicts,
                  the model resolves each file -> validate -> commit -> push to the PR branch
     2. review    run `pr-agent review`, store the JSON verdict next to the seen SHA
-    3. merge     only if the verdict is `no_concerns_found` and no findings remain
+    3. fix       apply the before/after snippets the verdict carries -> validate ->
+                 commit -> push to the PR branch -> review again in the same cycle
+    4. merge     only if the fresh verdict is `no_concerns_found` and no findings remain
 ```
 
 Each PR/step is written to `journal.json` *before* it starts and *after* it finishes, so an
@@ -95,7 +97,13 @@ interrupted run resumes instead of repeating work. Details:
 - A resolved file must survive validation: no conflict markers, balanced brackets, not
   suspiciously short, and the PR-side identifiers must still be present — otherwise one
   retry, then `git merge --abort` with nothing pushed.
-- Auto-merge requires a *fresh* verdict for the current head SHA plus seven other gates.
+- Auto-merge requires a *fresh* verdict for the current head SHA plus the other gates.
+- A fix is only pushed when the review gave an exact before/after snippet, every patched
+  Rust file still parses (`rustfmt`), and no conflict markers appeared; otherwise the file
+  is skipped and the finding is left to you.
+- Fixes are bounded: `--max-fixes 2` pushes per PR, `--no-fix` disables them.
+- PR-Agent's own 100-line changed-lines cap is raised to `PRAGENT_MAX_CHANGED_LINES`
+  (default 1000000) so a 13k-line PR can still come back `no_concerns_found`.
 - Turn auto-merge off entirely with `touch <cache>/no-automerge` or `--no-merge`.
 - Every mutating command has `--dry`.
 

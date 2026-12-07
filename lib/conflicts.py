@@ -650,11 +650,15 @@ def mergeable_by_us(pr: dict, data: dict, strict: bool = False) -> tuple[bool, s
         return False, f"mergeable={pr['mergeable']}"
     review = data.get("review") or {}
     rec = review.get("merge_recommendation")
-    if rec != "no_concerns_found":
-        return False, f"verdict={rec}"
-    if review.get("key_issues_to_review"):
-        return False, f"{len(review['key_issues_to_review'])} finding(s)"
+    findings = review.get("key_issues_to_review") or []
+    if not isinstance(rec, str) or not rec:
+        # an empty or unparseable review is not a clean review
+        return False, "verdict has no recommendation"
+    if findings:
+        return False, f"{len(findings)} finding(s)"
     if strict:
+        if rec != "no_concerns_found":
+            return False, f"verdict={rec}"
         failed = [c for c in review.get("merge_recommendation_checks", []) if not c.get("passed")]
         if failed:
             return False, "failed checks: " + ", ".join(c["name"] for c in failed)

@@ -132,11 +132,12 @@ Always required (intent and mechanism, not quality):
 3. not cross-repository (we never push to forks)
 4. GitHub reports `MERGEABLE`
 
-The verdict itself must be fresh and clean:
+The verdict itself must be fresh and carry no findings:
 
 5. a verdict exists for exactly the current head SHA
-6. `merge_recommendation == "no_concerns_found"`
-7. `key_issues_to_review` is empty
+6. `key_issues_to_review` is empty
+7. the verdict has a recommendation string at all (an empty or unparseable review is not a
+   clean review) — `needs_review` with zero findings still merges under this policy
 
 `--strict-gates` (cycle) and `--strict` (automerge) additionally require every
 `merge_recommendation_checks` entry to pass — CI on the reviewed head, human authors, no

@@ -111,8 +111,8 @@ A PR is merged when its own fresh review found nothing:
 - not a draft, not from a fork, no `WIP` / `DON'T MERGE` / `DNM` in the title
 - `mergeable == MERGEABLE` (GitHub will accept the merge)
 - a fresh verdict exists for the current head SHA
-- `merge_recommendation == no_concerns_found`
-- `key_issues_to_review` is empty
+- `key_issues_to_review` is empty (a `needs_review` verdict with nothing to fix also merges)
+- the verdict has a recommendation string (an empty/unparseable review never merges)
 
 That is the whole policy: CI state, commit authorship and touched paths are **not** consulted.
 `--strict` (automerge) and `--strict-gates` (cycle) add the conservative checks — CI on the

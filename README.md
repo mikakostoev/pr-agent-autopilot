@@ -98,8 +98,8 @@ interrupted run resumes instead of repeating work. Details:
   suspiciously short, and the PR-side identifiers must still be present — otherwise one
   retry, then `git merge --abort` with nothing pushed.
 - Auto-merge is findings-only: a *fresh* verdict for the current head SHA with
-  `no_concerns_found` and an empty findings list merges — CI, authorship and touched paths
-  are not consulted. `--strict-gates` restores the conservative gate list.
+  an empty findings list merges — CI, authorship, touched paths and the model's own
+  recommendation are not consulted. `--strict-gates` restores the conservative gate list.
 - A fix is only pushed when the review gave an exact before/after snippet, every patched
   Rust file still parses (`rustfmt`), and no conflict markers appeared; otherwise the file
   is skipped and the finding is left to you.

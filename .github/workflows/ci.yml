@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: ruff
+        run: |
+          pip install --quiet ruff
+          ruff check .
+
+      - name: shellcheck
+        run: shellcheck pa scripts/*.sh menubar/build.sh
+
+      - name: bash syntax
+        run: |
+          bash -n pa
+          bash -n scripts/bootstrap.sh
+          bash -n menubar/build.sh
+
+      - name: python syntax
+        run: python -m compileall -q lib scripts
+
+      - name: usage output renders
+        run: ./pa help

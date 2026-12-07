@@ -1,0 +1,50 @@
+# PR-Agent (DeepSeek) — automatic PR review on GitHub Actions.
+# Install with `./pa actions-install <owner/repo>`.
+# Requires the repository secret DEEPSEEK_KEY:  gh secret set DEEPSEEK_KEY -R <owner/repo>
+name: PR Agent
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment:
+    types: [created]
+
+concurrency:
+  group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr_agent_job:
+    # PR events always; comments only when they look like a bot command (saves CI minutes).
+    if: >-
+      github.event.sender.type != 'Bot' && (
+        github.event_name == 'pull_request' ||
+        (github.event.issue.pull_request != null &&
+         (startsWith(github.event.comment.body, '/') || contains(github.event.comment.body, '/ask')))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: PR Agent
+        uses: the-pr-agent/pr-agent@main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEEPSEEK__KEY: ${{ secrets.DEEPSEEK_KEY }}
+          CONFIG__MODEL: deepseek/deepseek-v4-flash
+          CONFIG__FALLBACK_MODELS: '["deepseek/deepseek-v4-pro"]'
+          # Review depth: keep findings inline, skip low-confidence noise.
+          PR_REVIEWER__NUM_MAX_FINDINGS: '8'
+          PR_REVIEWER__INLINE_KEY_ISSUES: 'true'
+          PR_REVIEWER__MIN_FINDING_CONFIDENCE: '4'
+          PR_REVIEWER__REQUIRE_SECURITY_REVIEW: 'true'
+          PR_REVIEWER__REQUIRE_FAILURE_MODES: 'true'
+          PR_REVIEWER__REQUIRE_MERGE_RECOMMENDATION: 'true'
+          PR_CODE_SUGGESTIONS__COMMITTABLE_CODE_SUGGESTIONS: 'true'
+          # Comment commands; auto-review runs on PR events instead.
+          github_action_config.auto_review: 'true'
+          github_action_config.auto_improve: 'true'
+          github_action_config.auto_describe: 'false'
+          github_action_config.pr_actions: '["opened", "reopened", "ready_for_review", "synchronize"]'

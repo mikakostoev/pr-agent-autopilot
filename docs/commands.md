@@ -1,0 +1,141 @@
+# Command reference
+
+`./pa` is a thin wrapper: it locates the PR-Agent checkout, runs `pr-agent` inside its `uv`
+environment, and adds the stateful workflows below. Every command forwards unknown flags
+to PR-Agent itself, so `--config.<key>=<value>` overrides work everywhere.
+
+## Environment
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PRAGENT_HOME` | `~/pr-agent` | PR-Agent checkout to drive; a pinned `.tools/uv` inside it is preferred over `uv` on `PATH` |
+| `PRAGENT_REPO` | unset | default `owner/name` for `--repo` |
+| `PRAGENT_CACHE` | `${XDG_CACHE_HOME:-~/.cache}/pr-agent-autopilot` | journal, locks, verdicts, clones, logs |
+| `DEEPSEEK_API_KEY` | from `.secrets.toml` | model key |
+| `CONFIG__MODEL`, `CONFIG__REASONING_EFFORT` | from settings | per-invocation model overrides |
+
+## Reviewing
+
+```bash
+./pa doctor                                   # model, key, settings — expect "3 of 3 checks passed"
+./pa review <pr_url>                          # publish inline review comments
+./pa review <pr_url> --dry                    # print only, publish nothing
+./pa review <pr_url> --config.verbosity_level=2   # show the exact prompt sent to the model
+./pa fix <pr_url>                             # /improve: committable suggestions
+CONFIG__REASONING_EFFORT=medium ./pa review <pr_url>   # deeper pass for one PR
+```
+
+`review` publishes with `persistent_comment` semantics when PR-Agent is configured that way,
+so re-reviewing a PR updates the existing comment instead of stacking new ones.
+
+### Batch mode: `mine`
+
+```bash
+./pa mine                                  # PRs you authored or were asked to review
+./pa mine --limit 50                       # raise the search limit (default 25)
+./pa mine --repo owner/name                # restrict to one repository
+./pa mine --dry                            # no publishing, no state written
+./pa mine --force                          # re-review even unchanged head SHAs
+./pa mine --max-files 600                  # raise the changed-files guard (default 250)
+```
+
+Behaviour per PR:
+
+1. `gh pr view` the head SHA; skip when it equals the SHA recorded in `<cache>/seen`.
+2. Skip PRs with more than `--max-files` changed files (PR-Agent's provider guard fails
+   above ~660 files anyway).
+3. Review with the configured model; record the SHA and write
+   `<cache>/verdict/<slug>.json` for the auto-merge gates.
+4. If the first attempt fails, retry once with `CONFIG__REASONING_EFFORT=high`.
+
+Exit code is non-zero if any PR failed, so it composes with cron/scripts.
+
+### Loop: `watch`
+
+```bash
+./pa watch          # run `mine` every 15 minutes in this terminal
+./pa watch 5        # every 5 minutes
+```
+
+Output is appended to `<cache>/logs/watch.log`.
+
+## Daemon: `agent` (macOS)
+
+```bash
+./pa agent install 15 owner/name    # launchd job: `cycle` every 15 min, 12 min budget
+./pa agent status                   # state, run count, last exit code
+./pa agent remove                   # unload and delete the plist
+```
+
+The job runs `./pa cycle --repo owner/name --budget-min <interval-3>`, survives reboots,
+and writes to `<cache>/logs/agent.log` and `agent.err`. On Linux, use cron:
+
+```cron
+*/15 * * * * cd ~/pr-agent-autopilot && PRAGENT_HOME=~/pr-agent ./pa cycle --repo owner/name --budget-min 12 >> ~/.cache/pr-agent-autopilot/logs/cron.log 2>&1
+```
+
+## Conflicts: `conflicts`
+
+```bash
+./pa conflicts --repo owner/name --dry          # show what would be attempted
+./pa conflicts --repo owner/name                # resolve, commit, push to the PR branch
+./pa conflicts --repo owner/name --max-files 3  # skip PRs with more conflicted files (default 5)
+```
+
+See [architecture](architecture.md#conflict-resolution) for the validation pipeline.
+
+## Merge: `automerge`
+
+```bash
+./pa automerge --repo owner/name --dry              # list the PRs that would merge
+./pa automerge --repo owner/name                    # merge (squash by default)
+./pa automerge --repo owner/name --method merge     # squash | merge | rebase
+```
+
+A PR is merged only when **all** gates pass:
+
+- not a draft, not from a fork, no `WIP` / `DON'T MERGE` / `DNM` in the title
+- `mergeable == MERGEABLE`
+- a fresh verdict exists for the current head SHA
+- `merge_recommendation == no_concerns_found`
+- `key_issues_to_review` is empty
+- every `merge_recommendation_checks` entry passed
+
+Anything else is skipped with the reason in the log.
+
+## Cycle: `cycle` and `queue`
+
+```bash
+./pa cycle --repo owner/name                    # conflicts -> review -> merge, one pass
+./pa cycle --repo owner/name --dry              # full pass, nothing published or pushed
+./pa cycle --repo owner/name --no-merge         # never merge in this pass
+./pa cycle --repo owner/name --budget-min 5     # stop starting new work after 5 minutes
+./pa queue status                               # journal summary, interrupted step, errors
+./pa queue unlock                               # clear a stuck lock and inflight step
+```
+
+A cycle takes `cycle.lock` (PID + host + timestamp). A second cycle exits immediately; a
+lock whose PID is dead or older than three hours is taken over.
+
+## Menu bar: `menubar` (macOS)
+
+```bash
+./pa menubar build      # compile only
+./pa menubar install    # build + login item (dev.pragent.menubar)
+./pa menubar status
+./pa menubar remove
+```
+
+Rebuild after editing `menubar/main.swift`. The app reads `PRAGENT_ROOT`, `PRAGENT_CACHE`
+and `PRAGENT_REPO` from its launchd plist, which `build.sh` bakes in at install time.
+
+## Other entry points
+
+```bash
+./pa poll                        # GitHub notifications: react to @mentions, no hosting
+./pa app                         # GitHub App webhook server on :$PORT (default 3000)
+./pa actions-install owner/repo  # commit workflows/pr_agent.yml to a repository
+```
+
+`poll` needs nothing but `gh`; `app` needs a public URL (a tunnel such as `smee.io` works
+locally) plus `[github] app_id`, `private_key` and `webhook_secret` in `.secrets.toml`.

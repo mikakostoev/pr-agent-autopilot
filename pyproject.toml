@@ -1,0 +1,14 @@
+[project]
+name = "pr-agent-autopilot"
+version = "0.1.0"
+description = "Self-hosted PR review, conflict resolution and auto-merge on top of PR-Agent"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "I", "UP", "FURB", "PERF", "PLE"]

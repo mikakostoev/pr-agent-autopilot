@@ -1,0 +1,314 @@
+#!/usr/bin/env bash
+# pr-agent-autopilot — self-hosted PR review, conflict resolution and auto-merge on
+# top of the PR-Agent CLI. Runs on your machine, with your `gh` token and your key.
+#
+#USAGE_BEGIN
+#   ./pa doctor                      check model, key and settings
+#   ./pa review <pr_url> [--dry]     review one PR (inline comments)
+#   ./pa fix <pr_url>                /improve: committable code suggestions
+#   ./pa mine [--repo o/r] [--limit N] [--dry] [--force] [--max-files 250]
+#   ./pa watch [minutes]             loop: run `mine` every N minutes (default 15)
+#   ./pa agent install [min] o/r     launchd daemon running `cycle` (default 15 min)
+#   ./pa agent status|remove         inspect or remove the daemon
+#   ./pa conflicts --repo o/r        resolve merge conflicts in open PRs
+#   ./pa automerge --repo o/r        merge PRs that came back clean
+#   ./pa cycle --repo o/r            conflicts -> review -> merge (what the daemon runs)
+#   ./pa queue status|unlock         inspect the resumable journal
+#   ./pa menubar install|build|remove|status    menu bar status icon (macOS)
+#   ./pa poll                        react to @mentions in PR comments
+#   ./pa app                         GitHub App webhook server (needs a public URL)
+#   ./pa actions-install o/r [...]   install the GitHub Actions workflow
+#
+# Environment (all optional):
+#   PRAGENT_HOME   PR-Agent checkout to drive     (default: ~/pr-agent)
+#   PRAGENT_REPO   default owner/name for --repo  (default: unset)
+#   PRAGENT_CACHE  journal, locks and verdicts    (default: ~/.cache/pr-agent-autopilot)
+#   DEEPSEEK_API_KEY, or [deepseek] key in $PRAGENT_HOME/pr_agent/settings/.secrets.toml
+#USAGE_END
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PRAGENT_HOME="${PRAGENT_HOME:-$HOME/pr-agent}"
+CACHE="${PRAGENT_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pr-agent-autopilot}"
+STATE_DIR="$CACHE/seen"
+LOG_DIR="$CACHE/logs"
+VERDICT_DIR="$CACHE/verdict"
+LIB="$ROOT/lib"
+CONFLICTS="$LIB/conflicts.py"
+QUEUE="$LIB/queue.py"
+WORKFLOW="$ROOT/workflows/pr_agent.yml"
+LABEL="dev.pragent.autopilot"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+
+if [ -x "$PRAGENT_HOME/.tools/uv" ]; then
+  UV="$PRAGENT_HOME/.tools/uv"
+else
+  UV="$(command -v uv || true)"
+fi
+
+die() { echo "error: $*" >&2; exit 1; }
+need() { command -v "$1" >/dev/null || die "missing '$1' on PATH"; }
+need_pr_agent() {
+  [ -n "$UV" ] || die "uv not found: install https://docs.astral.sh/uv/ or run scripts/bootstrap.sh"
+  [ -f "$PRAGENT_HOME/pyproject.toml" ] || die "no PR-Agent checkout at $PRAGENT_HOME (set PRAGENT_HOME or run scripts/bootstrap.sh)"
+}
+usage() { awk '/^#USAGE_BEGIN/{f=1;next} /^#USAGE_END/{f=0} f' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+pr() { ( cd "$PRAGENT_HOME" && "$UV" run pr-agent "$@" ); }
+py() { ( cd "$PRAGENT_HOME" && "$UV" run python "$@" ); }
+repo_arg() { [ -n "$1" ] && echo "$1" || echo "${PRAGENT_REPO:-}"; }
+
+state_file() { echo "$STATE_DIR/$(echo "$1" | tr '/:' '__').sha"; }
+
+head_sha() { gh pr view "$1" --json headRefOid --jq .headRefOid 2>/dev/null || true; }
+
+review_one() { # url dry force maxfiles
+  local url="$1" dry="$2" force="$3" maxfiles="${4:-250}" sha sf args files vf
+  sf="$(state_file "$url")"
+  sha="$(head_sha "$url")"
+  if [ -z "$sha" ]; then echo "  skip (no access / no head sha): $url"; return 1; fi
+  files="$(gh pr view "$url" --json changedFiles --jq .changedFiles 2>/dev/null || echo 0)"
+  if [ "${files:-0}" -gt "$maxfiles" ]; then
+    echo "  skip ($files files > $maxfiles): $url"; return 0
+  fi
+  if [ "$force" -eq 0 ] && [ -f "$sf" ] && [ "$(cat "$sf")" = "$sha" ]; then
+    echo "  up to date (${sha:0:8}): $url"; return 0
+  fi
+  args=(--pr_url="$url")
+  vf="$VERDICT_DIR/$(basename "$sf" .sha).json"
+  [ "$dry" -eq 0 ] && { mkdir -p "$VERDICT_DIR"; args+=(--json-output "$vf"); }
+  args+=(review)
+  [ "$dry" -eq 1 ] && args+=(--config.publish_output=false --config.verbosity_level=2)
+  if pr "${args[@]}"; then
+    [ "$dry" -eq 1 ] || { mkdir -p "$STATE_DIR"; echo "$sha" > "$sf"; }
+    echo "  reviewed ${sha:0:8}: $url"
+  elif echo "  retry with reasoning_effort=high: $url" && CONFIG__REASONING_EFFORT=high pr "${args[@]}"; then
+    [ "$dry" -eq 1 ] || { mkdir -p "$STATE_DIR"; echo "$sha" > "$sf"; }
+    echo "  reviewed (escalated) ${sha:0:8}: $url"
+  else
+    echo "  FAILED: $url"; return 1
+  fi
+}
+
+cmd="${1:-help}"; shift || true
+
+case "$cmd" in
+  doctor|help|-h|--help)
+    [ "$cmd" = "doctor" ] || { usage; exit 0; }
+    need_pr_agent
+    pr doctor "$@"
+    ;;
+
+  review)
+    need_pr_agent
+    [ $# -ge 1 ] || die "usage: ./pa review <pr_url> [--dry]"
+    url="$1"; shift
+    if [[ " $* " == *" --dry "* ]]; then
+      set -- "${@/--dry/}" --config.publish_output=false --config.verbosity_level=2
+    fi
+    pr --pr_url="$url" review "$@"
+    ;;
+
+  fix|improve)
+    need_pr_agent
+    [ $# -ge 1 ] || die "usage: ./pa fix <pr_url>"
+    pr --pr_url="$1" improve "${@:2}"
+    ;;
+
+  mine)
+    need_pr_agent
+    need gh
+    limit=25; dry=0; force=0; maxfiles=250; repo=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --limit) limit="$2"; shift 2 ;;
+        --dry)   dry=1; shift ;;
+        --force) force=1; shift ;;
+        --max-files) maxfiles="$2"; shift 2 ;;
+        --repo) repo="$2"; shift 2 ;;
+        *)       die "unknown flag: $1" ;;
+      esac
+    done
+    rflag=(); repo="$(repo_arg "$repo")"; [ -n "$repo" ] && rflag=(--repo "$repo")
+    list=$( { gh search prs --author=@me --state=open --limit "$limit" ${rflag[@]+"${rflag[@]}"} --json url --jq '.[].url'
+              gh search prs --review-requested=@me --state=open --limit "$limit" ${rflag[@]+"${rflag[@]}"} --json url --jq '.[].url'
+            } 2>/dev/null | sort -u || true )
+    count=$(printf '%s' "$list" | grep -c . || true)
+    [ "$count" -gt 0 ] || { echo "no open PRs for @$(gh api user --jq .login)"; exit 0; }
+    echo "$(date '+%F %T') found $count PR(s)"
+    rc=0
+    while IFS= read -r u; do
+      [ -n "$u" ] || continue
+      echo "=== $u"
+      review_one "$u" "$dry" "$force" "$maxfiles" || rc=1
+    done <<EOF
+$list
+EOF
+    exit $rc
+    ;;
+
+  watch)
+    need_pr_agent
+    need gh
+    interval="${1:-15}"
+    mkdir -p "$LOG_DIR"
+    echo "watching every ${interval}m; log: $LOG_DIR/watch.log (Ctrl-C to stop)"
+    while true; do
+      "$0" mine 2>&1 | tee -a "$LOG_DIR/watch.log"
+      sleep $((interval * 60))
+    done
+    ;;
+
+  agent)
+    need_pr_agent
+    need gh
+    action="${1:-install}"
+    os_darwin() { [ "$(uname -s)" = "Darwin" ] || die "the launchd daemon is macOS only; use ./pa watch or cron"; }
+    case "$action" in
+      install)
+        os_darwin
+        interval="${2:-15}"
+        repo="$(repo_arg "${3:-}")"
+        [ -n "$repo" ] || die "usage: ./pa agent install [minutes] owner/name"
+        mkdir -p "$(dirname "$PLIST")" "$LOG_DIR"
+        cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>$ROOT/pa</string><string>cycle</string><string>--repo</string><string>$repo</string><string>--budget-min</string><string>$((interval - 3))</string></array>
+  <key>WorkingDirectory</key><string>$ROOT</string>
+  <key>StartInterval</key><integer>$((interval * 60))</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>$LOG_DIR/agent.log</string>
+  <key>StandardErrorPath</key><string>$LOG_DIR/agent.err</string>
+  <key>EnvironmentVariables</key><dict>
+    <key>PRAGENT_HOME</key><string>$PRAGENT_HOME</string>
+    <key>PRAGENT_CACHE</key><string>$CACHE</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin</string>
+  </dict>
+</dict></plist>
+EOF
+        launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+        launchctl bootstrap "gui/$(id -u)" "$PLIST"
+        echo "installed: $LABEL every ${interval}m (logs: $LOG_DIR/agent.log)"
+        ;;
+      remove)
+        launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+        rm -f "$PLIST"
+        echo "removed: $LABEL"
+        ;;
+      status)
+        launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | grep -E "state|runs|last exit" || echo "not installed"
+        ;;
+      *) die "usage: ./pa agent install|remove|status [minutes] [owner/name]" ;;
+    esac
+    ;;
+
+  menubar)
+    case "${1:-install}" in
+      install|build|remove|status)
+        [ "$(uname -s)" = "Darwin" ] || die "the menu bar app is macOS only"
+        PRAGENT_ROOT="$ROOT" PRAGENT_CACHE="$CACHE" "$ROOT/menubar/build.sh" "$1"
+        ;;
+      *) die "usage: ./pa menubar install|build|remove|status" ;;
+    esac
+    ;;
+
+  conflicts)
+    need_pr_agent
+    need gh
+    repo=""; dry=0; maxf=5
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --repo) repo="${2:?}"; shift 2 ;;
+        --dry) dry=1; shift ;;
+        --max-files) maxf="$2"; shift 2 ;;
+        *) die "unknown flag: $1" ;;
+      esac
+    done
+    repo="$(repo_arg "$repo")"
+    [ -n "$repo" ] || die "usage: ./pa conflicts --repo owner/name [--dry] [--max-files 5]"
+    args=(conflicts --repo "$repo" --max-files "$maxf")
+    [ "$dry" -eq 1 ] && args+=(--dry)
+    py "$CONFLICTS" "${args[@]}"
+    ;;
+
+  automerge)
+    need_pr_agent
+    need gh
+    repo=""; dry=0; method=squash
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --repo) repo="${2:?}"; shift 2 ;;
+        --dry) dry=1; shift ;;
+        --method) method="$2"; shift 2 ;;
+        *) die "unknown flag: $1" ;;
+      esac
+    done
+    repo="$(repo_arg "$repo")"
+    [ -n "$repo" ] || die "usage: ./pa automerge --repo owner/name [--dry] [--method squash]"
+    args=(automerge --repo "$repo" --method "$method")
+    [ "$dry" -eq 1 ] && args+=(--dry)
+    py "$CONFLICTS" "${args[@]}"
+    ;;
+
+  cycle)
+    need_pr_agent
+    need gh
+    repo=""; dry=0; nomerge=0; budget=20
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --repo) repo="${2:?}"; shift 2 ;;
+        --dry) dry=1; shift ;;
+        --no-merge) nomerge=1; shift ;;
+        --budget-min) budget="$2"; shift 2 ;;
+        *) die "unknown flag: $1" ;;
+      esac
+    done
+    repo="$(repo_arg "$repo")"
+    [ -n "$repo" ] || die "usage: ./pa cycle --repo owner/name [--dry] [--no-merge] [--budget-min 20]"
+    args=(run --repo "$repo" --budget-min "$budget")
+    [ "$dry" -eq 1 ] && args+=(--dry)
+    [ "$nomerge" -eq 1 ] && args+=(--no-automerge)
+    py "$QUEUE" "${args[@]}"
+    ;;
+
+  queue)
+    need_pr_agent
+    py "$QUEUE" "${1:-status}"
+    ;;
+
+  poll)
+    need_pr_agent
+    echo "watching GitHub notifications for @mentions (Ctrl-C to stop)..."
+    ( cd "$PRAGENT_HOME" && "$UV" run python -m pr_agent.servers.github_polling )
+    ;;
+
+  app)
+    need_pr_agent
+    echo "GitHub App webhook server on :${PORT:-3000} (path /api/v1/github_webhooks)"
+    ( cd "$PRAGENT_HOME" && PORT="${PORT:-3000}" "$UV" run python -m pr_agent.servers.github_app )
+    ;;
+
+  actions-install)
+    need gh
+    [ $# -ge 1 ] || die "usage: ./pa actions-install <owner/repo> [...]"
+    [ -f "$WORKFLOW" ] || die "missing workflow template: $WORKFLOW"
+    for repo in "$@"; do
+      echo "installing workflow into $repo"
+      sha=$(gh api "repos/$repo/contents/.github/workflows/pr_agent.yml" --jq .sha 2>/dev/null || true)
+      content=$(base64 < "$WORKFLOW" | tr -d '\n')
+      if [ -n "$sha" ]; then
+        gh api -X PUT "repos/$repo/contents/.github/workflows/pr_agent.yml" \
+          -f message="ci: update PR-Agent workflow" -f content="$content" -f sha="$sha" >/dev/null
+      else
+        gh api -X PUT "repos/$repo/contents/.github/workflows/pr_agent.yml" \
+          -f message="ci: add PR-Agent workflow" -f content="$content" >/dev/null
+      fi
+      echo "  set the model key secret:  gh secret set DEEPSEEK_KEY -R $repo"
+    done
+    ;;
+
+  *) die "unknown command '$cmd' (try ./pa help)" ;;
+esac

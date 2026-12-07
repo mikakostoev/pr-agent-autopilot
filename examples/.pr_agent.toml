@@ -1,0 +1,30 @@
+# Per-repository overrides. Copy to <repo>/.pr_agent.toml in the project you review.
+# These apply to both the GitHub Actions workflow and the local CLI/daemon.
+
+[config]
+model = "deepseek/deepseek-v4-flash"
+fallback_models = ["deepseek/deepseek-v4-pro"]
+
+[pr_reviewer]
+# Fewer, higher-confidence findings keep reviews fast and readable.
+num_max_findings = 5
+require_score_review = false
+require_tests_review = true
+require_security_review = true
+# Failure modes are useful but roughly double the latency; turn on for critical repos.
+require_failure_modes = false
+require_estimate_effort_to_review = false
+require_ticket_analysis_review = false
+require_merge_recommendation = true
+inline_key_issues = true
+committable_code_suggestions = true
+min_finding_confidence = 4
+extra_instructions = """
+Focus on: logic bugs, race conditions, error handling, security (authz, injection,
+secrets, CORS). Do not comment on style or naming. Ignore generated code.
+Be terse: one or two sentences per finding.
+"""
+
+[pr_code_suggestions]
+committable_code_suggestions = true
+num_code_suggestions = 4

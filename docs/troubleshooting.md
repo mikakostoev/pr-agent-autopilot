@@ -1,0 +1,104 @@
+# Troubleshooting
+
+Start with `./pa queue status` and the tails of `<cache>/logs/agent.err` and `agent.log`.
+
+## `./pa doctor` reports a failing check
+
+- `uv` not found → `scripts/bootstrap.sh`, or point `PRAGENT_HOME` at an existing checkout
+  that ships `.tools/uv`.
+- Model or key check fails → export `DEEPSEEK_API_KEY` or set `[deepseek] key` in
+  `<PRAGENT_HOME>/pr_agent/settings/.secrets.toml`.
+- GitHub check fails → `gh auth login` with the `repo` scope: `gh auth status`.
+
+## Reviews are slow
+
+Latency is dominated by generated output. Reduce `num_max_findings`, disable
+`require_failure_modes`, and set `reasoning_effort=low`. Numbers and trade-offs are in
+[configuration](configuration.md#review-depth-and-latency). To confirm what is actually sent
+to the model:
+
+```bash
+./pa review <pr_url> --dry --config.verbosity_level=2
+```
+
+## Empty or truncated answers
+
+Some providers return an empty completion on very large diffs with `reasoning_effort=none`.
+`./pa mine` retries once with `reasoning_effort=high`; for a single PR, run it directly:
+
+```bash
+CONFIG__REASONING_EFFORT=medium ./pa review <pr_url>
+```
+
+## A PR is skipped
+
+`./pa mine` skips a PR for one of these reasons, printed inline:
+
+| Message | Cause | Fix |
+| --- | --- | --- |
+| `no access / no head sha` | the `gh` token cannot read the PR | `gh auth status`, check the repo |
+| `N files > 250` | more changed files than the guard | `--max-files 600` |
+| `up to date (sha)` | head SHA already reviewed | `--force` |
+| `draft` / `fork` | intentionally out of scope | merge or push from a branch in the same repo |
+
+PRs with roughly 660+ files also fail PR-Agent's own provider guard
+(`GitHub returned N pull-request files but reported N-1`). That is an integrity check on
+pagination inside PR-Agent; skip such PRs or split them.
+
+## Conflicts are not resolved
+
+- `skip ...: lock file or binary extension`, `binary or larger than 250 KB` — deliberately
+  unsupported; resolve by hand.
+- `the model dropped the PR-side change twice` — the retry did not restore the missing
+  identifiers. Resolve manually; nothing was pushed.
+- `unbalanced brackets` / `conflict markers left` — same, nothing was pushed.
+- Nothing is ever pushed to forks or to the base branch.
+
+## Auto-merge does nothing
+
+Run `./pa automerge --repo owner/name --dry`: it prints `skip #N: <reason>` per PR. The most
+common reasons are a missing fresh verdict (review first, or the head SHA moved) and a
+verdict that is not `no_concerns_found`. The gate list is in
+[architecture](architecture.md#auto-merge-gates).
+
+## "a cycle is already running"
+
+`cycle.lock` holds a live PID. Check with `./pa queue status`, wait for the budget to expire,
+or force it after confirming nothing is running:
+
+```bash
+./pa queue unlock
+```
+
+## launchd job does not run after sleep
+
+launchd runs missed intervals once on wake, so the cycle starts late rather than never.
+Verify with `./pa agent status` and `launchctl print gui/$(id -u)/dev.pragent.autopilot`.
+If the machine fully suspends for hours, reduce `--budget-min` so each run is short, and
+raise the interval in `agent install`.
+
+## Menu bar icon does not appear
+
+`./pa menubar status` should print `running`. If it does not: rebuild with
+`./pa menubar install`, then check Console for `dev.pragent.menubar`. The icon is a login
+item (LSUIElement), so it only appears in the menu bar, not in the Dock.
+
+## GitHub Actions workflow fails in seconds
+
+A message like *"The job was not started because recent account payments have failed or your
+spending limit needs to be increased"* is account billing for private repositories, not a
+workflow bug. Fix it under Settings → Billing, or stay local: `./pa mine`, `./pa watch`,
+`./pa agent` need no CI minutes at all.
+
+## Nothing is published, but no error appears
+
+Expected with `--dry`: publishing is disabled and the review goes to stdout only. Check that
+you are not also passing `--config.publish_output=false` in your shell aliases.
+
+## Resetting state
+
+```bash
+rm -rf "${PRAGENT_CACHE:-$HOME/.cache/pr-agent-autopilot}"   # forget everything
+```
+
+Deleting `seen/` costs one re-review per PR; deleting `repos/` costs one clone per repository.

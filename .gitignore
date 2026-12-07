@@ -1,0 +1,29 @@
+# local environment
+.venv/
+venv/
+.tools/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# secrets and local overrides
+.env
+.secrets.toml
+*.local.toml
+examples/secrets.toml
+
+# build artifacts
+menubar/pragent-bar
+*.dSYM/
+*.log
+
+# editors / OS
+.idea/
+.vscode/
+.DS_Store
+
+# tooling caches
+.ruff_cache/
+.pytest_cache/
